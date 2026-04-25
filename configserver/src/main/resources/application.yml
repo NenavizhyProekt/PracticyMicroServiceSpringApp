@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: config-server
+  profiles:
+    active: native
+  cloud:
+    config:
+      server:
+ #       vault:
+ #         port: 8200
+ #         host: 127.0.0.1
+ #         scheme: http
+ #         kvVersion: 2
+ #         token: myroot
+ #         backend: licensing-service
+#          profile-separator: "/"
+        native:
+          search-locations:
+            classpath:/config
+server:
+  port: 8071
+

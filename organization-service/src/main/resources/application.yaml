@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: organization-service
+  profiles:
+    active: dev
+  cloud:
+    config:
+      uri: http://localhost:8071
+      enabled: true
+  config:
+    import: "configserver:"
+
+server:
+  port: 8081
