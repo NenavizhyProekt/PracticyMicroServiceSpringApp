@@ -12,6 +12,33 @@ spring:
     driver-class-name: org.postgresql.Driver
     hikari:
       connection-test-query: SELECT 1
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://keycloak:8080/realms/spmia-realm
+  cloud:
+    stream:
+      bindings:
+        organizationChanges-in-0:
+          destination: orgChangeTopic
+          content-type: application/json
+          group: licensing-group
+      kafka:
+        binder:
+          brokers: kafka:9092
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+          max-wait: -1ms
 
 management:
   endpoints:
@@ -28,4 +55,4 @@ eureka:
     registerWithEureka: true
     fetchRegistry: true
     serviceUrl:
-      defaultZone: http://localhost:8070/eureka/
+      defaultZone: http://eureka-server:8761/eureka/ #http://localhost:8070/eureka/

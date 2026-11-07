@@ -1,3 +1,5 @@
+version: '2.1'
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -13,7 +15,14 @@ services:
       - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql
       - ./data.sql:/docker-entrypoint-initdb.d/02-data.sql
     networks:
-      - microservices-network
+      backend:
+        aliases:
+          - "database"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   vault:
     image: hashicorp/vault:1.15.0
@@ -28,10 +37,12 @@ services:
       - IPC_LOCK
     command: server -dev -dev-root-token-id="root"
     networks:
-      - microservices-network
+      backend:
+        aliases:
+          - "vault"
 
   config-server:
-    build: # ← ИЗМЕНИ С image НА build
+    build:
       context: ../configserver
       dockerfile: Dockerfile
     image: ostock/configserver:0.0.1-SNAPSHOT
@@ -39,15 +50,19 @@ services:
     ports:
       - "8071:8071"
     environment:
-      SPRING_PROFILES_ACTIVE: vault
+      SPRING_PROFILES_ACTIVE: native #vault
       SPRING_CLOUD_CONFIG_SERVER_VAULT_HOST: vault
       SPRING_CLOUD_CONFIG_SERVER_VAULT_PORT: 8200
       SPRING_CLOUD_CONFIG_SERVER_VAULT_SCHEME: http
       SPRING_CLOUD_CONFIG_SERVER_VAULT_TOKEN: root
+      ENCRYPT_KEY: "fje83Ki8403Iod87dne7Yjsl3THueh48jfuO9j4U2hf64Lo"
     depends_on:
-      - vault
+      vault:
+        condition: service_started
     networks:
-      - microservices-network
+      backend:
+        aliases:
+          - "configserver"
 
   eureka-server:
     build:
@@ -60,10 +75,17 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: default
       SPRING_CLOUD_CONFIG_URI: http://config-server:8071
+      CONFIGSERVER_URI: "http://configserver:8071"
+      CONFIGSERVER_PORT: "8071"
     depends_on:
-      - config-server
+      config-server:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     networks:
-      - microservices-network
+      backend:
+        aliases:
+          - "eurekaserver"
 
   licensing-service:
     build:
@@ -72,21 +94,161 @@ services:
     image: ostock/licensing-service:0.0.1-SNAPSHOT
     container_name: licensing-service
     ports:
-      - "8080:8080"
+      - "8180:8080"
     environment:
       SPRING_PROFILES_ACTIVE: default,dev
       SPRING_CLOUD_CONFIG_URI: http://config-server:8071
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,info,refresh,mappings"
+      PROFILE: "dev"
+      CONFIGSERVER_URI: "http://configserver:8071"
+      CONFIGSERVER_PORT: "8071"
+      DATABASESERVER_PORT: "5432"
+      ENCRYPT_KEY: "IMSYMMETRIC"
+      REDIS_HOST: redis-cache
+      SPRING_DATA_REDIS_PASSWORD: ""
     depends_on:
-      - config-server
-      - postgres
-      - eureka-server
+      config-server:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
     networks:
-      - microservices-network
+      backend:
+        aliases:
+          - "licensingservice"
+
+  gateway-server:
+    build:
+      context: ../gatewayserver
+      dockerfile: Dockerfile
+    image: ostock/gatewayserver:0.0.1-SNAPSHOT
+    container_name: gateway-server
+    ports:
+      - "8072:8072"
+    environment:
+      SPRING_PROFILES_ACTIVE: "default"
+      SPRING_APPLICATION_NAME: "gateway-server"
+      CONFIGSERVER_URI: "http://config-server:8071"
+      CONFIGSERVER_PORT: "8071"
+      EUREKASERVER_URI: "http://eureka-server:8761/eureka/"
+      EUREKASERVER_PORT: "8761"
+      SPRING_CLOUD_CONFIG_URI: http://config-server:8071
+      SPRING_CONFIG_IMPORT: "optional:configserver:http://config-server:8071"
+      SPRING_CLOUD_CONFIG_ENABLED: "true"
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+      SERVER_PORT: "8072"
+    depends_on:
+      config-server:
+        condition: service_started
+      eureka-server:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    networks:
+      backend:
+        aliases:
+          - "gateway"
+
+  organization-service:
+    build:
+      context: ../organization-service
+      dockerfile: Dockerfile
+    image: ostock/organization-service:0.0.1-SNAPSHOT
+    container_name: organization-service
+    ports:
+      - "8081:8081"
+    environment:
+      PROFILE: "dev"
+      CONFIGSERVER_URI: "http://config-server:8071"
+      CONFIGSERVER_PORT: "8071"
+      DATABASESERVER_PORT: "5432"
+      ENCRYPT_KEY: "IMSYMMETRIC"
+      SPRING_CLOUD_CONFIG_URI: http://config-server:8071
+    depends_on:
+      config-server:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
+    networks:
+      backend:
+        aliases:
+          - "organizationservice"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.0
+    container_name: keycloak
+    restart: always
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+
+      KC_FEATURES: scripts
+    volumes:
+      - ./imports:/opt/keycloak/data/import:ro
+    command: ["start-dev", "--import-realm"]
+    ports:
+      - "8080:8080"
+    networks:
+      backend:
+        aliases:
+          - "keycloak"
+
+
+  kafka:
+    image: apache/kafka:latest
+    container_name: kafka-broker
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    environment:
+      - KAFKA_NODE_ID=1
+      - KAFKA_PROCESS_ROLES=broker,controller
+
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
+
+      - KAFKA_LISTENERS=INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+
+      - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+
+      - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
+
+      - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
+      - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
+      - CLUSTER_ID=MkU3OEVBNTcwNTJENDM2Qk
+
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      backend:
+        aliases:
+          - "kafka"
+
+
+  redis:
+    image: redis:alpine
+    container_name: redis-cache
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      backend:
+        aliases:
+          - "redis"
 
 volumes:
   postgres_data:
+  kafka_data:
 
 networks:
-  microservices-network:
+  backend:
     driver: bridge
