@@ -18,6 +18,8 @@ spring:
         jwt:
           issuer-uri: http://keycloak:8080/realms/spmia-realm
   cloud:
+    function:
+      definition: organizationChanges
     stream:
       bindings:
         organizationChanges-in-0:
